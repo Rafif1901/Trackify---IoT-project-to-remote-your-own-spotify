@@ -62,3 +62,14 @@
 #define MQTT_EVENT_QUEUE_CAP 8
 #define MQTT_EVENT_MAX_LEN 96
 #define MQTT_STACK_BYTES 6144           // ArduinoJson + PubSubClient
+
+// Stabilisasi & monitoring (Fase 7)
+#define HEALTH_REPORT_MS 60000          // laporan kesehatan (Serial + MQTT) tiap 1 menit
+#define HEALTH_FIRST_REPORT_MS 10000    // laporan pertama 10 dtk setelah boot
+#define HEALTH_STACK_WARN_BYTES 512     // peringatan kalau sisa stack task < ini
+#define HEALTH_HEAP_WARN_BYTES 20000    // peringatan kalau heap bebas < ini (TLS butuh ~40 KB)
+#define HEALTH_MAX_TASKS 8
+#define HEALTH_JSON_MAX 384
+#define HEALTH_STACK_BYTES 3072
+#define WIFI_RECOVER_MS 20000           // putus selama ini -> WiFi.begin() ulang (auto-reconnect kadang macet)
+#define SLEEP_MQTT_ACK_TIMEOUT_MS 1500  // batas tunggu MqttTask publish "sleep" sebelum WiFi dimatikan

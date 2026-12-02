@@ -3,6 +3,7 @@
 #include "display_ui.h"
 #include "buzzer_feedback.h"
 #include "wifi_manager.h"
+#include "mqtt_bridge.h"
 #include "config.h"
 #include <esp_sleep.h>
 #include <driver/gpio.h>
@@ -38,6 +39,9 @@ void PowerTask(void * pvParameters){
         }
         vTaskDelay(pdMS_TO_TICKS(100));
 
+        // Fase 7: pamit ke dashboard dulu (status "sleep"), selagi WiFi masih nyala
+        mqttPrepareForSleep(SLEEP_MQTT_ACK_TIMEOUT_MS);
+
         // Fase 5: WiFi wajib dimatikan sebelum light sleep (ESP-IDF tidak mempertahankan koneksi)
         networkPrepareForSleep();
 
@@ -50,6 +54,7 @@ void PowerTask(void * pvParameters){
         // setelah wake up
         gpio_wakeup_disable((gpio_num_t)BTN_SLEEP_PIN);
         networkResumeAfterSleep();
+        mqttResumeAfterSleep();  // Fase 7: MqttTask connect ulang begitu WiFi tersambung
         while(digitalRead(BTN_SLEEP_PIN) == LOW){
           vTaskDelay(pdMS_TO_TICKS(20));
         }

@@ -3,6 +3,7 @@
 #include "wifi_manager.h"
 #include "spotify_client.h"
 #include "text_command.h"
+#include "system_monitor.h"
 #include "app_secrets.h"
 #include "config.h"
 #include <WiFi.h>
@@ -28,6 +29,14 @@ static char topicCmd[MQTT_TOPIC_MAX_LEN];
 static char topicState[MQTT_TOPIC_MAX_LEN];
 static char topicStatus[MQTT_TOPIC_MAX_LEN];
 static char topicEvent[MQTT_TOPIC_MAX_LEN];
+static char topicHealth[MQTT_TOPIC_MAX_LEN];
+
+// Fase 7: handshake Light Sleep antara PowerTask dan MqttTask
+static volatile bool sleepRequested = false;  // PowerTask minta MqttTask pamit ("sleep") lalu disconnect
+static volatile bool sleeping = false;        // MqttTask tidak connect ulang sampai bangun
+static volatile bool wakeRequested = false;   // setelah bangun: connect secepatnya, tanpa jeda reconnect
+static SemaphoreHandle_t sleepAck = NULL;
+static volatile uint32_t reconnectCount = 0;
 
 // ---------- helper ----------
 
@@ -113,7 +122,29 @@ static void publishPendingEvents(){
   }
 }
 
+// Fase 7: laporan HealthTask (tidak retained: data lama tidak berguna kalau ESP32 mati)
+static void publishHealthIfAvailable(){
+  char json[HEALTH_JSON_MAX];
+  if(systemMonitorTakeJson(json, sizeof(json))){
+    mqtt.publish(topicHealth, json, false);
+  }
+}
+
+// Fase 7: pamit sebelum Light Sleep. Disconnect yang "bersih" membuat broker TIDAK mengirim LWT,
+// jadi status retained tetap "sleep" (bukan "offline") selama ESP32 tidur.
+static void handleSleepRequest(){
+  if(mqtt.connected()){
+    mqtt.publish(topicStatus, "sleep", true);
+    mqtt.disconnect();
+    Serial.println("[MQTT] Status 'sleep' published, disconnected before Light Sleep");
+  }
+  sleeping = true;
+  sleepRequested = false;
+  xSemaphoreGive(sleepAck);
+}
+
 static bool connectBroker(){
+  static bool everConnected = false;
   const char* user = (MQTT_USER[0] != '\0') ? MQTT_USER : nullptr;
   const char* pass = (MQTT_PASS[0] != '\0') ? MQTT_PASS : nullptr;
 
@@ -124,6 +155,11 @@ static bool connectBroker(){
       MQTT_HOST, MQTT_PORT, mqtt.state(), MQTT_RECONNECT_MS / 1000);
     return false;
   }
+
+  if(everConnected){
+    reconnectCount++;
+  }
+  everConnected = true;
 
   mqtt.publish(topicStatus, "online", true);
   mqtt.subscribe(topicCmd, 0);
@@ -156,10 +192,12 @@ void initMqttBridge(){
   buildTopic(topicState, "state");
   buildTopic(topicStatus, "status");
   buildTopic(topicEvent, "event");
+  buildTopic(topicHealth, "health");
 
   eventQueue = xQueueCreate(MQTT_EVENT_QUEUE_CAP, sizeof(MqttEvent));
-  if(eventQueue == NULL){
-    Serial.println("[MQTT] Failed to create event queue, MQTT disabled");
+  sleepAck = xSemaphoreCreateBinary();
+  if(eventQueue == NULL || sleepAck == NULL){
+    Serial.println("[MQTT] Failed to create event queue / sleep semaphore, MQTT disabled");
     enabled = false;
     return;
   }
@@ -177,6 +215,33 @@ void initMqttBridge(){
 
 bool mqttIsEnabled(){
   return enabled;
+}
+
+uint32_t mqttGetReconnectCount(){
+  return reconnectCount;
+}
+
+bool mqttPrepareForSleep(uint32_t timeoutMs){
+  if(!enabled || sleepAck == NULL){
+    return true;
+  }
+  xSemaphoreTake(sleepAck, 0);  // buang ack basi dari sleep sebelumnya
+  sleepRequested = true;
+  if(xSemaphoreTake(sleepAck, pdMS_TO_TICKS(timeoutMs)) == pdTRUE){
+    return true;
+  }
+  // MqttTask sedang blocking (mis. connect ke broker): tetap tidur, dashboard akan dapat LWT "offline"
+  Serial.println("[MQTT] No sleep ack from MqttTask, continuing (dashboard will get LWT)");
+  return false;
+}
+
+void mqttResumeAfterSleep(){
+  if(!enabled){
+    return;
+  }
+  sleepRequested = false;
+  sleeping = false;
+  wakeRequested = true;
 }
 
 void mqttPublishEvent(MqttEventLevel level, const char* fmt, ...){
@@ -203,9 +268,24 @@ void MqttTask(void * pvParameters){
 
   while(true){
     wifiUpdateState();
+    wifiMaintain();  // Fase 7: restart koneksi WiFi kalau auto-reconnect macet
 
     if(enabled){
-      if(!wifiIsConnected()){
+      // Fase 7: PowerTask mau Light Sleep -> pamit dulu ke dashboard
+      if(sleepRequested){
+        handleSleepRequest();
+        wasConnected = false;
+      }
+      // Fase 7: baru bangun -> connect secepatnya begitu WiFi tersambung
+      if(wakeRequested){
+        wakeRequested = false;
+        attempted = false;
+      }
+
+      if(sleeping){
+        // Jangan connect ulang di sela-sela pamit dan WiFi dimatikan
+      }
+      else if(!wifiIsConnected()){
         if(wasConnected){
           mqtt.disconnect();
           wasConnected = false;
@@ -232,6 +312,7 @@ void MqttTask(void * pvParameters){
         if(mqtt.connected()){
           mqtt.loop();
           publishPendingEvents();
+          publishHealthIfAvailable();
 
           uint32_t now = millis();
           if(now - lastStateMs >= MQTT_STATE_MIN_INTERVAL_MS){
