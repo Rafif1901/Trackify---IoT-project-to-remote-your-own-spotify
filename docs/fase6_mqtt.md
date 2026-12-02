@@ -12,7 +12,7 @@ Di fase ini Trackify bisa dikontrol dan dipantau dari dashboard web (Node-RED Da
 | `include/app_secrets.h` | **Baru.** Satu pintu untuk `secrets.h` + nilai default MQTT (jadi `secrets.h` lama dari Fase 5 tetap bisa di-build). |
 | `nodered/trackify_flow.json` | **Baru.** Flow Node-RED siap import (dashboard + logika MQTT). |
 | `src/serial_input.cpp` | Parsing dipindah ke `text_command.cpp`. |
-| `src/command_executor.cpp` | `CMD_VOL_SET`; error Spotify & lagu tidak ditemukan dikirim sebagai event ke dashboard; status WiFi kini diurus `MqttTask`. |
+| `src/command_executor.cpp` | `CMD_VOL_SET`; error Spotify & lagu tidak ditemukan dikirim sebagai event ke dashboard; status WiFi sekarang diurus `MqttTask`. |
 | `include/app_types.h`, `include/shared_resources.h` | `CMD_VOL_SET`, `CommandData.value`, `PlayerState.mqttDirty`, helper `markStateDirty()`. |
 | `src/main.cpp` | Urutan init `initWiFi()` → `initSpotifyClient()` → `initMqttBridge()`, membuat `MqttTask`. |
 | `include/config.h`, `include/secrets_example.h`, `platformio.ini` | Konstanta MQTT, kredensial MQTT, `knolleary/PubSubClient@^2.8`. |
