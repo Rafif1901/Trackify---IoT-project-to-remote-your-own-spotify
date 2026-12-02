@@ -18,7 +18,7 @@ bool initSharedResources(){
   globalPlayerState.volume = VOL_DEFAULT;
   globalPlayerState.activeMode = MODE_PLAYBACK;
   globalPlayerState.queuedCount = 0;
-  globalPlayerState.stateDirty = true;
+  markStateDirty(globalPlayerState);
 
   command_queue = xQueueCreate(CMD_QUEUE_CAP, sizeof(CommandData));
   song_queue = xQueueCreate(SONG_QUEUE_CAP, sizeof(SongRequest));
@@ -62,6 +62,8 @@ const char* getCommandName(CommandType cmd){
       return "VOL UP";
     case CMD_VOL_DOWN:
       return "VOL DOWN";
+    case CMD_VOL_SET:
+      return "VOL SET";
     default:
       return "UNKNOWN";
   }

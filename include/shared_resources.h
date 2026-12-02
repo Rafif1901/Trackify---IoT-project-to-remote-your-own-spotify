@@ -13,3 +13,9 @@ extern PlayerState globalPlayerState;
 bool initSharedResources();
 const char* getModeName(ButtonMode mode);
 const char* getCommandName(CommandType cmd);
+
+// Tandai state berubah untuk SEMUA konsumen (layar + MQTT). Panggil saat memegang mutexState.
+inline void markStateDirty(PlayerState &state){
+  state.stateDirty = true;
+  state.mqttDirty = true;
+}

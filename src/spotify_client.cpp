@@ -1,16 +1,11 @@
 #include "spotify_client.h"
 #include "spotify_ca.h"
+#include "wifi_manager.h"
+#include "app_secrets.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
-
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#error "include/secrets.h tidak ditemukan. Salin include/secrets_example.h menjadi include/secrets.h lalu isi kredensialnya (lihat docs/fase5_spotify.md)."
-#endif
-
 static const char* API_BASE = "https://api.spotify.com/v1";
 static const char* TOKEN_URL = "https://accounts.spotify.com/api/token";
 
@@ -57,50 +52,25 @@ static void logErrorBody(int code, const String &body){
   Serial.printf("  [Spotify] HTTP %d: %s\n", code, body.substring(0, 200).c_str());
 }
 
-// ---------- init & WiFi ----------
+// ---------- init ----------
+// Koneksi WiFi sekarang diurus wifi_manager (Fase 6); initWiFi() harus dipanggil lebih dulu.
 
 void initSpotifyClient(){
-  configured = !isBlank(WIFI_SSID) && !isBlank(SPOTIFY_CLIENT_ID) &&
+  configured = wifiIsConfigured() && !isBlank(SPOTIFY_CLIENT_ID) &&
                !isBlank(SPOTIFY_CLIENT_SECRET) && !isBlank(SPOTIFY_REFRESH_TOKEN);
 
   if(!configured){
-    Serial.println("[Spotify] secrets.h belum diisi -> MODE OFFLINE (executor dummy Fase 0-4)");
+    Serial.println("[Spotify] Kredensial Spotify belum diisi -> MODE OFFLINE (executor dummy Fase 0-4)");
     return;
   }
 
   refreshToken = SPOTIFY_REFRESH_TOKEN;
   tlsClient.setCACert(SPOTIFY_ROOT_CA);
   tlsClient.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.printf("[WiFi] Connecting to \"%s\" (non-blocking)...\n", WIFI_SSID);
 }
 
 bool spotifyIsConfigured(){
   return configured;
-}
-
-bool spotifyWifiConnected(){
-  return configured && WiFi.status() == WL_CONNECTED;
-}
-
-void networkPrepareForSleep(){
-  if(!configured){
-    return;
-  }
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
-}
-
-void networkResumeAfterSleep(){
-  if(!configured){
-    return;
-  }
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.println("[WiFi] Reconnecting after sleep...");
 }
 
 // ---------- OAuth2: refresh token -> access token ----------
@@ -165,7 +135,7 @@ static SpotifyStatus apiRequest(const char* method, const String &path, const St
   if(!configured){
     return SPOTIFY_NOT_CONFIGURED;
   }
-  if(WiFi.status() != WL_CONNECTED){
+  if(!wifiIsConnected()){
     return SPOTIFY_NO_WIFI;
   }
 

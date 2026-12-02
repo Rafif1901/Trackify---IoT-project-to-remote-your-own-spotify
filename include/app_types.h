@@ -8,7 +8,8 @@ enum CommandType{
   CMD_NEXT,
   CMD_PREV,
   CMD_VOL_UP,
-  CMD_VOL_DOWN
+  CMD_VOL_DOWN,
+  CMD_VOL_SET     // Fase 6: volume absolut (slider dashboard), nilainya di CommandData.value
 };
 
 enum ButtonMode{
@@ -20,6 +21,7 @@ enum ButtonMode{
 struct CommandData{
   CommandType type;
   char source[12];
+  int value;       // dipakai CMD_VOL_SET (0-100), perintah lain mengabaikannya
 };
 
 struct SongRequest{
@@ -34,6 +36,7 @@ struct PlayerState{
   int volume;
   ButtonMode activeMode;
   uint8_t queuedCount;
-  bool stateDirty;
+  bool stateDirty;     // perlu redraw layar (di-clear DisplayTask)
+  bool mqttDirty;      // perlu publish state ke MQTT (di-clear MqttTask)
   bool wifiConnected;
 };

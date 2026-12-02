@@ -8,7 +8,7 @@
 
 enum SpotifyStatus{
   SPOTIFY_OK,
-  SPOTIFY_NOT_CONFIGURED,   // secrets.h kosong -> mode offline
+  SPOTIFY_NOT_CONFIGURED,   // kredensial Spotify kosong -> mode offline
   SPOTIFY_NO_WIFI,
   SPOTIFY_AUTH_FAILED,      // refresh token / client secret salah
   SPOTIFY_NO_ACTIVE_DEVICE, // tidak ada aplikasi Spotify yang aktif (HTTP 404)
@@ -33,13 +33,9 @@ struct SpotifyPlayback{
   char artist[ARTIST_MAX_LEN];
 };
 
+// WiFi diurus wifi_manager.h (Fase 6). initWiFi() harus dipanggil sebelum initSpotifyClient().
 void initSpotifyClient();
 bool spotifyIsConfigured();
-bool spotifyWifiConnected();
-
-// Dipanggil PowerTask sebelum/sesudah Light Sleep (WiFi harus dimatikan sebelum sleep)
-void networkPrepareForSleep();
-void networkResumeAfterSleep();
 
 SpotifyStatus spotifyPlay();                      // resume
 SpotifyStatus spotifyPlayUri(const char* uri);    // putar satu lagu spesifik
