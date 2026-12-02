@@ -36,6 +36,7 @@ struct SpotifyPlayback{
 // WiFi diurus wifi_manager.h (Fase 6). initWiFi() harus dipanggil sebelum initSpotifyClient().
 void initSpotifyClient();
 bool spotifyIsConfigured();
+uint32_t spotifyGetTokenRefreshCount();  // Fase 7: berapa kali access token berhasil di-refresh
 
 SpotifyStatus spotifyPlay();                      // resume
 SpotifyStatus spotifyPlayUri(const char* uri);    // putar satu lagu spesifik

@@ -2,6 +2,7 @@
 #include "shared_resources.h"
 #include "buzzer_feedback.h"
 #include "mqtt_bridge.h"
+#include "system_monitor.h"
 #include "app_types.h"
 #include "config.h"
 
@@ -130,6 +131,11 @@ bool handleTextCommand(const String &rawLine, const char* source){
       return false;
     }
     return enqueueCommand(CMD_VOL_SET, source, volume);
+  }
+  if(lowerLine == "health"){
+    // Fase 7: laporan kesehatan sekarang juga (Serial + MQTT health)
+    systemMonitorRequestReport();
+    return true;
   }
   if(lowerLine == "!play" || lowerLine.startsWith("!play ")){
     return handleSongRequest(line.substring(5), source);

@@ -11,6 +11,10 @@ bool wifiIsConnected();
 // Sinkronkan globalPlayerState.wifiConnected dengan status WiFi (dipanggil berkala oleh MqttTask)
 void wifiUpdateState();
 
+// Fase 7: mulai ulang koneksi kalau putus terlalu lama (dipanggil berkala oleh MqttTask)
+void wifiMaintain();
+uint32_t wifiGetReconnectCount();  // jumlah tersambung ulang setelah sempat putus (termasuk setelah sleep)
+
 // Dipanggil PowerTask sebelum/sesudah Light Sleep (WiFi harus dimatikan sebelum sleep)
 void networkPrepareForSleep();
 void networkResumeAfterSleep();
