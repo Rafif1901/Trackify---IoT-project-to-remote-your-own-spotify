@@ -82,7 +82,6 @@ void displayShowSleepScreen(){
     xSemaphoreGive(mutexDisplay);
   }
 }
-
 // bates AI
 
 void DisplayTask(void * pvParameters){
