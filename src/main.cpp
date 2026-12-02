@@ -7,7 +7,9 @@
 #include "button_mode.h"
 #include "display_ui.h"
 #include "power_manager.h"
+#include "spotify_client.h"
 
+// Catatan: di ESP32, ukuran stack xTaskCreatePinnedToCore dalam BYTE (bukan word)
 const uint32_t STACK_WORDS = 4096;
 
 TaskHandle_t xCommandTaskHandle = NULL;
@@ -33,6 +35,7 @@ void setup(){
 
   initDisplayUI();
   initPowerManager();
+  initSpotifyClient();  // Fase 5: mulai koneksi WiFi (non-blocking)
 
   const UBaseType_t PRIO_COMMAND = 3;
   const UBaseType_t PRIO_BUTTON = 2;
@@ -40,7 +43,7 @@ void setup(){
   const UBaseType_t PRIO_SERIAL = 1;
   const UBaseType_t PRIO_DISPLAY = 1;
 
-  xTaskCreatePinnedToCore(CommandExecutorTask, "COMMAND", STACK_WORDS, NULL, PRIO_COMMAND, &xCommandTaskHandle, 1);
+  xTaskCreatePinnedToCore(CommandExecutorTask, "COMMAND", EXECUTOR_STACK_BYTES, NULL, PRIO_COMMAND, &xCommandTaskHandle, 1);
   xTaskCreatePinnedToCore(ButtonModeTask, "BUTTON", STACK_WORDS, NULL, PRIO_BUTTON, &xButtonTaskHandle, 1);
   xTaskCreatePinnedToCore(PowerTask, "POWER", STACK_WORDS, NULL, PRIO_POWER, &xPowerTaskHandle, 1);
   xTaskCreatePinnedToCore(InputSerialTask, "SERIAL", STACK_WORDS, NULL, PRIO_SERIAL, &xSerialTaskHandle, 0);

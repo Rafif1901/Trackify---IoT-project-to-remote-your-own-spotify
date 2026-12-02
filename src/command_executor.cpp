@@ -1,8 +1,35 @@
 #include "command_executor.h"
 #include "shared_resources.h"
+#include "spotify_client.h"
+#include "buzzer_feedback.h"
 #include "app_types.h"
 #include "config.h"
 #include <string.h>
+
+// Ubah globalPlayerState di dalam mutexState. fn mengembalikan true kalau ada perubahan
+// (supaya DisplayTask hanya redraw kalau perlu). Jangan panggil request HTTPS di dalam fn.
+template<typename F>
+static void modifyState(F fn){
+  if(xSemaphoreTake(mutexState, portMAX_DELAY) == pdTRUE){
+    if(fn(globalPlayerState)){
+      globalPlayerState.stateDirty = true;
+    }
+    xSemaphoreGive(mutexState);
+  }
+}
+
+static PlayerState readState(){
+  PlayerState snapshot;
+  if(xSemaphoreTake(mutexState, portMAX_DELAY) == pdTRUE){
+    snapshot = globalPlayerState;
+    xSemaphoreGive(mutexState);
+  }
+  return snapshot;
+}
+
+// =====================================================================
+// MODE OFFLINE (Fase 0-4): executor dummy, dipakai kalau secrets.h kosong
+// =====================================================================
 
 static bool loadNextSongFromQueue(){
   SongRequest nextSong;
@@ -16,80 +43,311 @@ static bool loadNextSongFromQueue(){
   return false;
 }
 
+static void executeLocalCommand(const CommandData &cmd){
+  if(xSemaphoreTake(mutexState, portMAX_DELAY) != pdTRUE){
+    return;
+  }
+
+  switch(cmd.type){
+    case CMD_PLAY:
+      if(strcmp(globalPlayerState.currentTitle, NO_SONG_TITLE) == 0){
+        if(loadNextSongFromQueue()){
+          Serial.printf("  -> Playing from the queue: %s - %s (remainder: %u)\n",
+            globalPlayerState.currentTitle,
+            globalPlayerState.currentArtist,
+            globalPlayerState.queuedCount);
+        }
+        else{
+          globalPlayerState.isPlaying = true;
+          Serial.println("  -> Status: PLAYING (dummy, no songs in queue yet)");
+        }
+      }
+      else{
+        globalPlayerState.isPlaying = true;
+        Serial.printf("  -> Resume: %s - %s\n",
+          globalPlayerState.currentTitle,
+          globalPlayerState.currentArtist);
+      }
+      break;
+
+    case CMD_PAUSE:
+      globalPlayerState.isPlaying = false;
+      Serial.println("  -> Status: PAUSED");
+      break;
+
+    case CMD_NEXT:
+      if(loadNextSongFromQueue()){
+        Serial.printf("  -> Next from queue: %s - %s (remainder: %u)\n",
+          globalPlayerState.currentTitle,
+          globalPlayerState.currentArtist,
+          globalPlayerState.queuedCount);
+      }
+      else{
+        Serial.println("  -> Song queue is empty, skip to next track Spotify (dummy)");
+      }
+      break;
+
+    case CMD_PREV:
+      Serial.printf("  -> Rewind / Previous track: %s\n", globalPlayerState.currentTitle);
+      break;
+
+    case CMD_VOL_UP:
+      globalPlayerState.volume = globalPlayerState.volume + VOL_STEP;
+      if(globalPlayerState.volume > VOL_MAX){
+        globalPlayerState.volume = VOL_MAX;
+      }
+      Serial.printf("  -> Volume up: %d%%\n", globalPlayerState.volume);
+      break;
+
+    case CMD_VOL_DOWN:
+      globalPlayerState.volume = globalPlayerState.volume - VOL_STEP;
+      if(globalPlayerState.volume < VOL_MIN){
+        globalPlayerState.volume = VOL_MIN;
+      }
+      Serial.printf("  -> Volume down: %d%%\n", globalPlayerState.volume);
+      break;
+  }
+
+  globalPlayerState.stateDirty = true;
+  xSemaphoreGive(mutexState);
+}
+
+// =====================================================================
+// MODE ONLINE (Fase 5): perintah dikirim ke Spotify Web API
+// =====================================================================
+
+// Cetak hasil request; kalau gagal bunyikan buzzer 2x (spec: 2x beep = error jaringan)
+static bool reportResult(const char* action, SpotifyStatus status){
+  if(status == SPOTIFY_OK){
+    Serial.printf("  -> Spotify %s: OK\n", action);
+    return true;
+  }
+  Serial.printf("  -> [ERROR] Spotify %s failed: %s\n", action, spotifyStatusText(status));
+  buzzerBeep(2);
+  return false;
+}
+
+static void updateQueuedCount(){
+  uint8_t count = (uint8_t)uxQueueMessagesWaiting(song_queue);
+  modifyState([count](PlayerState &st){
+    st.queuedCount = count;
+    return true;
+  });
+}
+
+// Ambil lagu terdepan dari song_queue, cari di Spotify, lalu putar.
+// Lagu hanya di-pop setelah berhasil diputar, jadi tidak hilang kalau jaringan gagal.
+static void playFromSongQueue(){
+  SongRequest req;
+  if(xQueuePeek(song_queue, &req, 0) != pdPASS){
+    return;
+  }
+
+  Serial.printf("  -> Searching Spotify: %s | %s\n", req.title, req.artist);
+  SpotifyTrack track;
+  SpotifyStatus status = spotifySearchTrack(req.title, req.artist, track);
+
+  if(status == SPOTIFY_NOT_FOUND){
+    // Buang dari antrean supaya tidak menyumbat lagu berikutnya
+    xQueueReceive(song_queue, &req, 0);
+    updateQueuedCount();
+    Serial.printf("  -> [WARN] Not found on Spotify, removed from queue: %s\n", req.title);
+    buzzerBeep(2);
+    return;
+  }
+  if(!reportResult("search", status)){
+    return;
+  }
+
+  if(!reportResult("play track", spotifyPlayUri(track.uri))){
+    return;
+  }
+
+  xQueueReceive(song_queue, &req, 0);
+  uint8_t remaining = (uint8_t)uxQueueMessagesWaiting(song_queue);
+  modifyState([&track, remaining](PlayerState &st){
+    snprintf(st.currentTitle, TITLE_MAX_LEN, "%s", track.title);
+    snprintf(st.currentArtist, ARTIST_MAX_LEN, "%s", track.artist);
+    st.isPlaying = true;
+    st.queuedCount = remaining;
+    return true;
+  });
+  Serial.printf("  -> Playing from the queue: %s - %s (remainder: %u)\n",
+    track.title, track.artist, remaining);
+}
+
+static void setVolume(int delta){
+  PlayerState st = readState();
+  int target = constrain(st.volume + delta, VOL_MIN, VOL_MAX);
+
+  if(reportResult("volume", spotifySetVolume(target))){
+    modifyState([target](PlayerState &s){
+      s.volume = target;
+      return true;
+    });
+    Serial.printf("  -> Volume: %d%%\n", target);
+  }
+}
+
+static void setPlaying(bool playing){
+  modifyState([playing](PlayerState &st){
+    bool changed = (st.isPlaying != playing);
+    st.isPlaying = playing;
+    return changed;
+  });
+}
+
+static void executeSpotifyCommand(const CommandData &cmd){
+  bool songsWaiting = uxQueueMessagesWaiting(song_queue) > 0;
+
+  switch(cmd.type){
+    case CMD_PLAY: {
+      PlayerState st = readState();
+      bool noActiveTrack = strcmp(st.currentTitle, NO_SONG_TITLE) == 0;
+      if(noActiveTrack && songsWaiting){
+        playFromSongQueue();
+      }
+      else if(reportResult("play", spotifyPlay())){
+        setPlaying(true);
+      }
+      break;
+    }
+
+    case CMD_PAUSE:
+      if(reportResult("pause", spotifyPause())){
+        setPlaying(false);
+      }
+      break;
+
+    case CMD_NEXT:
+      // Prioritas: antrean lokal (!play). Kalau kosong, skip track di Spotify.
+      if(songsWaiting){
+        playFromSongQueue();
+      }
+      else{
+        reportResult("next", spotifyNext());
+      }
+      break;
+
+    case CMD_PREV:
+      reportResult("previous", spotifyPrevious());
+      break;
+
+    case CMD_VOL_UP:
+      setVolume(VOL_STEP);
+      break;
+
+    case CMD_VOL_DOWN:
+      setVolume(-VOL_STEP);
+      break;
+  }
+}
+
+// Tarik status "now playing" dari Spotify ke globalPlayerState
+static void syncNowPlaying(){
+  static SpotifyStatus lastStatus = SPOTIFY_OK;
+
+  SpotifyPlayback pb;
+  SpotifyStatus status = spotifyGetPlayback(pb);
+
+  // Log error hanya saat statusnya berubah, biar Serial Monitor tidak banjir tiap 5 detik
+  if(status != lastStatus){
+    if(status == SPOTIFY_OK){
+      Serial.println("[Spotify] Sync OK");
+    }
+    else{
+      Serial.printf("[Spotify] Sync failed: %s\n", spotifyStatusText(status));
+    }
+    lastStatus = status;
+  }
+  if(status != SPOTIFY_OK){
+    return;
+  }
+
+  const char* title = pb.hasTrack ? pb.title : NO_SONG_TITLE;
+  const char* artist = pb.hasTrack ? pb.artist : NO_SONG_ARTIST;
+  bool trackChanged = false;
+
+  modifyState([&](PlayerState &st){
+    bool changed = false;
+    if(strcmp(st.currentTitle, title) != 0 || strcmp(st.currentArtist, artist) != 0){
+      snprintf(st.currentTitle, TITLE_MAX_LEN, "%s", title);
+      snprintf(st.currentArtist, ARTIST_MAX_LEN, "%s", artist);
+      changed = true;
+      trackChanged = true;
+    }
+    if(st.isPlaying != pb.isPlaying){
+      st.isPlaying = pb.isPlaying;
+      changed = true;
+    }
+    if(pb.volume >= 0 && st.volume != pb.volume){
+      st.volume = pb.volume;
+      changed = true;
+    }
+    return changed;
+  });
+
+  if(trackChanged){
+    Serial.printf("[Spotify] Now playing: %s - %s\n", title, artist);
+  }
+}
+
+static void updateWifiState(){
+  static bool lastConnected = false;
+  bool connected = spotifyWifiConnected();
+  if(connected == lastConnected){
+    return;
+  }
+  lastConnected = connected;
+  Serial.println(connected ? "[WiFi] Connected" : "[WiFi] Disconnected");
+  modifyState([connected](PlayerState &st){
+    st.wifiConnected = connected;
+    return true;
+  });
+}
+
+// =====================================================================
+
 void CommandExecutorTask(void * pvParameters){
   CommandData receivedCmd;
-  Serial.println("[CommandExecutorTask] set to receive command.");
+  const bool online = spotifyIsConfigured();
+  TickType_t nextSyncTick = xTaskGetTickCount();
+
+  Serial.printf("[CommandExecutorTask] set to receive command (%s mode).\n",
+    online ? "SPOTIFY" : "OFFLINE");
 
   while(true){
-    if(xQueueReceive(command_queue, &receivedCmd, portMAX_DELAY) == pdPASS){
-      if(xSemaphoreTake(mutexState, portMAX_DELAY) == pdTRUE){
-        Serial.printf("\n[%lu] Executor received [%s] from %s\n",
-          xTaskGetTickCount(),
-          getCommandName(receivedCmd.type),
-          receivedCmd.source);
+    // Offline: tunggu perintah selamanya. Online: tunggu sampai jadwal sync berikutnya.
+    TickType_t waitTicks = portMAX_DELAY;
+    if(online){
+      int32_t remaining = (int32_t)(nextSyncTick - xTaskGetTickCount());
+      waitTicks = (remaining > 0) ? (TickType_t)remaining : 0;
+    }
 
-        switch(receivedCmd.type){
-          case CMD_PLAY:
-            if(strcmp(globalPlayerState.currentTitle, "No Song") == 0){
-              if(loadNextSongFromQueue()){
-                Serial.printf("  -> Playing from the queue: %s - %s (remainder: %u)\n",
-                  globalPlayerState.currentTitle,
-                  globalPlayerState.currentArtist,
-                  globalPlayerState.queuedCount);
-              }
-              else{
-                globalPlayerState.isPlaying = true;
-                Serial.println("  -> Status: PLAYING (dummy, no songs in queue yet)");
-              }
-            }
-            else{
-              globalPlayerState.isPlaying = true;
-              Serial.printf("  -> Resume: %s - %s\n",
-                globalPlayerState.currentTitle,
-                globalPlayerState.currentArtist);
-            }
-            break;
+    if(xQueueReceive(command_queue, &receivedCmd, waitTicks) == pdPASS){
+      Serial.printf("\n[%lu] Executor received [%s] from %s\n",
+        xTaskGetTickCount(),
+        getCommandName(receivedCmd.type),
+        receivedCmd.source);
 
-          case CMD_PAUSE:
-            globalPlayerState.isPlaying = false;
-            Serial.println("  -> Status: PAUSED");
-            break;
-
-          case CMD_NEXT:
-            if(loadNextSongFromQueue()){
-              Serial.printf("  -> Next from queue: %s - %s (remainder: %u)\n",
-                globalPlayerState.currentTitle,
-                globalPlayerState.currentArtist,
-                globalPlayerState.queuedCount);
-            }
-            else{
-              Serial.println("  -> Song queue is empty, skip to next track Spotify (dummy)");
-            }
-            break;
-
-          case CMD_PREV:
-            Serial.printf("  -> Rewind / Previous track: %s\n", globalPlayerState.currentTitle);
-            break;
-
-          case CMD_VOL_UP:
-            globalPlayerState.volume = globalPlayerState.volume + VOL_STEP;
-            if(globalPlayerState.volume > VOL_MAX){
-              globalPlayerState.volume = VOL_MAX;
-            }
-            Serial.printf("  -> Volume up: %d%%\n", globalPlayerState.volume);
-            break;
-
-          case CMD_VOL_DOWN:
-            globalPlayerState.volume = globalPlayerState.volume - VOL_STEP;
-            if(globalPlayerState.volume < VOL_MIN){
-              globalPlayerState.volume = VOL_MIN;
-            }
-            Serial.printf("  -> Volume down: %d%%\n", globalPlayerState.volume);
-            break;
-        }
-
-        globalPlayerState.stateDirty = true;
-        xSemaphoreGive(mutexState);
+      if(online){
+        executeSpotifyCommand(receivedCmd);
+        // Spotify butuh jeda sebentar sebelum statusnya ter-update (mis. setelah NEXT)
+        nextSyncTick = xTaskGetTickCount() + pdMS_TO_TICKS(SPOTIFY_SYNC_AFTER_CMD_MS);
+      }
+      else{
+        executeLocalCommand(receivedCmd);
+      }
+    }
+    else{
+      // Timeout: waktunya cek WiFi + sync now playing
+      updateWifiState();
+      if(spotifyWifiConnected()){
+        syncNowPlaying();
+        nextSyncTick = xTaskGetTickCount() + pdMS_TO_TICKS(SPOTIFY_POLL_MS);
+      }
+      else{
+        nextSyncTick = xTaskGetTickCount() + pdMS_TO_TICKS(WIFI_CHECK_MS);
       }
     }
   }

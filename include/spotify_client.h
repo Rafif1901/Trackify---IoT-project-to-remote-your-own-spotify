@@ -1,0 +1,53 @@
+#pragma once
+#include <Arduino.h>
+#include "config.h"
+
+// Fase 5: WiFi + Spotify OAuth2 (refresh token) + Spotify Web API via HTTPS/JSON.
+// Semua fungsi request (spotifyPlay, spotifyGetPlayback, dst.) bersifat blocking
+// (bisa ~1 detik) dan HANYA boleh dipanggil dari CommandExecutorTask.
+
+enum SpotifyStatus{
+  SPOTIFY_OK,
+  SPOTIFY_NOT_CONFIGURED,   // secrets.h kosong -> mode offline
+  SPOTIFY_NO_WIFI,
+  SPOTIFY_AUTH_FAILED,      // refresh token / client secret salah
+  SPOTIFY_NO_ACTIVE_DEVICE, // tidak ada aplikasi Spotify yang aktif (HTTP 404)
+  SPOTIFY_FORBIDDEN,        // HTTP 403: bukan Premium, atau device menolak (mis. volume di HP)
+  SPOTIFY_NOT_FOUND,        // hasil pencarian lagu kosong
+  SPOTIFY_RATE_LIMITED,     // HTTP 429
+  SPOTIFY_HTTP_ERROR,       // koneksi/TLS gagal atau HTTP error lain
+  SPOTIFY_BAD_RESPONSE      // JSON tidak bisa di-parse
+};
+
+struct SpotifyTrack{
+  char uri[SPOTIFY_URI_MAX_LEN];
+  char title[TITLE_MAX_LEN];
+  char artist[ARTIST_MAX_LEN];
+};
+
+struct SpotifyPlayback{
+  bool hasTrack;   // false kalau Spotify tidak sedang memutar apa pun
+  bool isPlaying;
+  int volume;      // -1 kalau device tidak melaporkan volume
+  char title[TITLE_MAX_LEN];
+  char artist[ARTIST_MAX_LEN];
+};
+
+void initSpotifyClient();
+bool spotifyIsConfigured();
+bool spotifyWifiConnected();
+
+// Dipanggil PowerTask sebelum/sesudah Light Sleep (WiFi harus dimatikan sebelum sleep)
+void networkPrepareForSleep();
+void networkResumeAfterSleep();
+
+SpotifyStatus spotifyPlay();                      // resume
+SpotifyStatus spotifyPlayUri(const char* uri);    // putar satu lagu spesifik
+SpotifyStatus spotifyPause();
+SpotifyStatus spotifyNext();
+SpotifyStatus spotifyPrevious();
+SpotifyStatus spotifySetVolume(int percent);
+SpotifyStatus spotifySearchTrack(const char* title, const char* artist, SpotifyTrack &out);
+SpotifyStatus spotifyGetPlayback(SpotifyPlayback &out);
+
+const char* spotifyStatusText(SpotifyStatus status);

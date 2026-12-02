@@ -2,6 +2,7 @@
 #include "shared_resources.h"
 #include "display_ui.h"
 #include "buzzer_feedback.h"
+#include "spotify_client.h"
 #include "config.h"
 #include <esp_sleep.h>
 #include <driver/gpio.h>
@@ -37,6 +38,9 @@ void PowerTask(void * pvParameters){
         }
         vTaskDelay(pdMS_TO_TICKS(100));
 
+        // Fase 5: WiFi wajib dimatikan sebelum light sleep (ESP-IDF tidak mempertahankan koneksi)
+        networkPrepareForSleep();
+
         gpio_wakeup_enable((gpio_num_t)BTN_SLEEP_PIN, GPIO_INTR_LOW_LEVEL);
         esp_sleep_enable_gpio_wakeup();
         Serial.flush();
@@ -45,6 +49,7 @@ void PowerTask(void * pvParameters){
 
         // setelah wake up
         gpio_wakeup_disable((gpio_num_t)BTN_SLEEP_PIN);
+        networkResumeAfterSleep();
         while(digitalRead(BTN_SLEEP_PIN) == LOW){
           vTaskDelay(pdMS_TO_TICKS(20));
         }

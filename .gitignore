@@ -3,3 +3,9 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Kredensial WiFi & Spotify (Fase 5) - JANGAN di-commit
+include/secrets.h
+
+# Cache Python
+__pycache__/

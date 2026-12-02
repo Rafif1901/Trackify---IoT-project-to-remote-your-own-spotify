@@ -35,4 +35,5 @@ struct PlayerState{
   ButtonMode activeMode;
   uint8_t queuedCount;
   bool stateDirty;
+  bool wifiConnected;
 };

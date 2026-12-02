@@ -12,8 +12,8 @@ PlayerState globalPlayerState;
 
 bool initSharedResources(){
   memset(&globalPlayerState, 0, sizeof(PlayerState));
-  snprintf(globalPlayerState.currentTitle, TITLE_MAX_LEN, "No Song");
-  snprintf(globalPlayerState.currentArtist, ARTIST_MAX_LEN, "-");
+  snprintf(globalPlayerState.currentTitle, TITLE_MAX_LEN, NO_SONG_TITLE);
+  snprintf(globalPlayerState.currentArtist, ARTIST_MAX_LEN, NO_SONG_ARTIST);
   globalPlayerState.isPlaying = false;
   globalPlayerState.volume = VOL_DEFAULT;
   globalPlayerState.activeMode = MODE_PLAYBACK;
