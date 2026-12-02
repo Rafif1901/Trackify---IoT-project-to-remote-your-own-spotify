@@ -2,7 +2,7 @@
 #include "shared_resources.h"
 #include "display_ui.h"
 #include "buzzer_feedback.h"
-#include "spotify_client.h"
+#include "wifi_manager.h"
 #include "config.h"
 #include <esp_sleep.h>
 #include <driver/gpio.h>
@@ -57,7 +57,7 @@ void PowerTask(void * pvParameters){
 
         displaySetBacklight(true);
         if(xSemaphoreTake(mutexState, pdMS_TO_TICKS(100)) == pdTRUE){
-          globalPlayerState.stateDirty = true;
+          markStateDirty(globalPlayerState);
           xSemaphoreGive(mutexState);
         }
 

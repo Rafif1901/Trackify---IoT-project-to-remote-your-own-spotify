@@ -49,3 +49,16 @@
 #define TLS_HANDSHAKE_TIMEOUT_S 15
 #define SPOTIFY_TOKEN_MARGIN_S 60       // refresh access token 60 detik sebelum kedaluwarsa
 #define EXECUTOR_STACK_BYTES 8192       // HTTPS/TLS butuh stack lebih besar dari task lain
+
+// MQTT (Fase 6) -- broker & device id ada di secrets.h (lihat app_secrets.h untuk default-nya)
+#define MQTT_TOPIC_ROOT "trackify"      // topik: trackify/<deviceId>/{cmd,state,status,event}
+#define MQTT_TOPIC_MAX_LEN 64
+#define MQTT_BUFFER_BYTES 512           // ukuran paket maks PubSubClient (state JSON ~250 byte)
+#define MQTT_KEEPALIVE_S 30             // broker kirim LWT "offline" ~45 dtk setelah ESP32 hilang
+#define MQTT_SOCKET_TIMEOUT_S 5         // batas blocking saat connect ke broker
+#define MQTT_RECONNECT_MS 5000          // jeda antar percobaan connect ulang
+#define MQTT_STATE_MIN_INTERVAL_MS 200  // batasi publish state saat perubahan beruntun
+#define MQTT_TASK_PERIOD_MS 50
+#define MQTT_EVENT_QUEUE_CAP 8
+#define MQTT_EVENT_MAX_LEN 96
+#define MQTT_STACK_BYTES 6144           // ArduinoJson + PubSubClient
