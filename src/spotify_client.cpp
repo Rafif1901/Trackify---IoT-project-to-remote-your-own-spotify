@@ -353,8 +353,11 @@ SpotifyStatus spotifyGetPlayback(SpotifyPlayback &out){
   out.hasTrack = false;
   out.isPlaying = false;
   out.volume = -1;
+  out.durationMs = 0;
+  out.positionMs = 0;
   out.title[0] = '\0';
   out.artist[0] = '\0';
+  out.artUrl[0] = '\0';
 
   String resp;
   int code;
@@ -369,10 +372,14 @@ SpotifyStatus spotifyGetPlayback(SpotifyPlayback &out){
 
   JsonDocument filter;
   filter["is_playing"] = true;
+  filter["progress_ms"] = true;
+  filter["item"]["duration_ms"] = true;
   filter["device"]["volume_percent"] = true;
   filter["item"]["name"] = true;
   filter["item"]["artists"][0]["name"] = true;  // lagu
   filter["item"]["show"]["name"] = true;        // podcast
+  filter["item"]["album"]["images"][0]["url"] = true;  // cover lagu (urutan besar -> kecil)
+  filter["item"]["images"][0]["url"] = true;           // cover episode podcast
 
   JsonDocument doc;
   if(deserializeJson(doc, resp, DeserializationOption::Filter(filter))){
@@ -387,14 +394,87 @@ SpotifyStatus spotifyGetPlayback(SpotifyPlayback &out){
   JsonObject item = doc["item"];
   if(!item.isNull()){
     out.hasTrack = true;
+    out.durationMs = item["duration_ms"] | 0;
+    out.positionMs = doc["progress_ms"] | 0;
     copyText(out.title, sizeof(out.title), item["name"] | "Unknown");
     JsonVariant trackArtist = item["artists"][0]["name"];
     const char* artist = trackArtist.is<const char*>()
       ? trackArtist.as<const char*>()
       : (item["show"]["name"] | "Unknown Artist");
     copyText(out.artist, sizeof(out.artist), artist);
+
+    // Ambil gambar paling akhir = paling kecil (64x64), cukup untuk layar 160x128
+    JsonArray images = item["album"]["images"].is<JsonArray>()
+      ? item["album"]["images"].as<JsonArray>()
+      : item["images"].as<JsonArray>();
+    if(!images.isNull() && images.size() > 0){
+      copyText(out.artUrl, sizeof(out.artUrl), images[images.size() - 1]["url"] | "");
+    }
   }
   return SPOTIFY_OK;
+}
+
+// ---------- download gambar cover ----------
+
+int spotifyDownloadImage(const char* url, uint8_t* buf, size_t cap){
+  if(!configured || isBlank(url) || WiFi.status() != WL_CONNECTED){
+    return -1;
+  }
+
+  // Cover di-host di CDN (i.scdn.co) dengan CA berbeda dari api.spotify.com.
+  // Isinya gambar publik tanpa token, jadi verifikasi sertifikat dilewati.
+  WiFiClientSecure imgClient;
+  imgClient.setInsecure();
+  imgClient.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
+
+  HTTPClient http;
+  http.setReuse(false);
+  if(!http.begin(imgClient, url)){
+    return -1;
+  }
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
+
+  int code = http.GET();
+  if(code != 200){
+    Serial.printf("  [Spotify] Album art download failed: %d\n", code);
+    http.end();
+    return -1;
+  }
+
+  int total = http.getSize();  // -1 kalau server tidak kirim Content-Length
+  if(total > (int)cap){
+    Serial.printf("  [Spotify] Album art too big (%d bytes)\n", total);
+    http.end();
+    return -1;
+  }
+
+  WiFiClient* stream = http.getStreamPtr();
+  size_t received = 0;
+  uint32_t lastData = millis();
+  while(total < 0 || received < (size_t)total){
+    size_t avail = stream->available();
+    if(avail > 0){
+      if(received + avail > cap){
+        http.end();
+        return -1;
+      }
+      received += stream->readBytes(buf + received, avail);
+      lastData = millis();
+    }
+    else if(!stream->connected() || millis() - lastData > HTTP_TIMEOUT_MS){
+      break;
+    }
+    else{
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  http.end();
+
+  if(received == 0 || (total >= 0 && received != (size_t)total)){
+    return -1;
+  }
+  return (int)received;
 }
 
 const char* spotifyStatusText(SpotifyStatus status){

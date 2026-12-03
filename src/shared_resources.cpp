@@ -30,9 +30,17 @@ bool initSharedResources(){
     return false;
   }
 
-  Serial.printf("[Init] Command Queue Created (Capacity: %d)\n", CMD_QUEUE_CAP);
-  Serial.printf("[Init] Song Queue Created (Capacity: %d)\n", SONG_QUEUE_CAP);
+  Serial.printf("[Init] Command Queue Created (capacity: %d)\n", CMD_QUEUE_CAP);
+  Serial.printf("[Init] Song Queue Created (capacity: %d)\n", SONG_QUEUE_CAP);
   return true;
+}
+
+uint32_t getPlaybackPositionMs(const PlayerState &state){
+  uint32_t position = state.positionMs;
+  if(state.isPlaying){
+    position += millis() - state.positionStampMs;
+  }
+  return (position > state.durationMs) ? state.durationMs : position;
 }
 
 const char* getModeName(ButtonMode mode){
