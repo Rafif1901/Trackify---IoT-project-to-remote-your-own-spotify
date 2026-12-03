@@ -29,8 +29,11 @@ struct SpotifyPlayback{
   bool hasTrack;   // false kalau Spotify tidak sedang memutar apa pun
   bool isPlaying;
   int volume;      // -1 kalau device tidak melaporkan volume
+  uint32_t durationMs;
+  uint32_t positionMs;
   char title[TITLE_MAX_LEN];
   char artist[ARTIST_MAX_LEN];
+  char artUrl[ART_URL_MAX_LEN];  // URL cover terkecil (64x64), kosong kalau tidak ada
 };
 
 void initSpotifyClient();
@@ -49,5 +52,8 @@ SpotifyStatus spotifyPrevious();
 SpotifyStatus spotifySetVolume(int percent);
 SpotifyStatus spotifySearchTrack(const char* title, const char* artist, SpotifyTrack &out);
 SpotifyStatus spotifyGetPlayback(SpotifyPlayback &out);
+
+// Download file (mis. JPEG cover dari i.scdn.co) ke buf. Return jumlah byte, atau -1 kalau gagal.
+int spotifyDownloadImage(const char* url, uint8_t* buf, size_t cap);
 
 const char* spotifyStatusText(SpotifyStatus status);
