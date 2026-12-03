@@ -1,6 +1,8 @@
 #include "command_executor.h"
 #include "shared_resources.h"
 #include "spotify_client.h"
+#include "wifi_manager.h"
+#include "mqtt_bridge.h"
 #include "buzzer_feedback.h"
 #include "display_ui.h"
 #include "app_types.h"
@@ -8,12 +10,13 @@
 #include <string.h>
 
 // Ubah globalPlayerState di dalam mutexState. fn mengembalikan true kalau ada perubahan
-// (supaya DisplayTask hanya redraw kalau perlu). Jangan panggil request HTTPS di dalam fn.
+// (supaya DisplayTask hanya redraw & MqttTask hanya publish kalau perlu).
+// Jangan panggil request HTTPS di dalam fn.
 template<typename F>
 static void modifyState(F fn){
   if(xSemaphoreTake(mutexState, portMAX_DELAY) == pdTRUE){
     if(fn(globalPlayerState)){
-      globalPlayerState.stateDirty = true;
+      markStateDirty(globalPlayerState);
     }
     xSemaphoreGive(mutexState);
   }
@@ -117,9 +120,14 @@ static void executeLocalCommand(const CommandData &cmd){
       }
       Serial.printf("  -> Volume down: %d%%\n", globalPlayerState.volume);
       break;
+
+    case CMD_VOL_SET:
+      globalPlayerState.volume = constrain(cmd.value, VOL_MIN, VOL_MAX);
+      Serial.printf("  -> Volume set: %d%%\n", globalPlayerState.volume);
+      break;
   }
 
-  globalPlayerState.stateDirty = true;
+  markStateDirty(globalPlayerState);
   xSemaphoreGive(mutexState);
 }
 
@@ -128,12 +136,14 @@ static void executeLocalCommand(const CommandData &cmd){
 // =====================================================================
 
 // Cetak hasil request; kalau gagal bunyikan buzzer 2x (spec: 2x beep = error jaringan)
+// dan kirim event ke dashboard (Fase 6) karena pengguna dashboard tidak mendengar buzzer.
 static bool reportResult(const char* action, SpotifyStatus status){
   if(status == SPOTIFY_OK){
     Serial.printf("  -> Spotify %s: OK\n", action);
     return true;
   }
   Serial.printf("  -> [ERROR] Spotify %s failed: %s\n", action, spotifyStatusText(status));
+  mqttPublishEvent(EVENT_ERROR, "Spotify %s failed: %s", action, spotifyStatusText(status));
   buzzerBeep(2);
   return false;
 }
@@ -163,6 +173,7 @@ static void playFromSongQueue(){
     xQueueReceive(song_queue, &req, 0);
     updateQueuedCount();
     Serial.printf("  -> [WARN] Not found on Spotify, removed from queue: %s\n", req.title);
+    mqttPublishEvent(EVENT_WARN, "Not found on Spotify: %s", req.title);
     buzzerBeep(2);
     return;
   }
@@ -188,11 +199,11 @@ static void playFromSongQueue(){
   });
   Serial.printf("  -> Playing from the queue: %s - %s (remainder: %u)\n",
     track.title, track.artist, remaining);
+  mqttPublishEvent(EVENT_INFO, "Playing from queue: %s - %s", track.title, track.artist);
 }
 
-static void setVolume(int delta){
-  PlayerState st = readState();
-  int target = constrain(st.volume + delta, VOL_MIN, VOL_MAX);
+static void setVolume(int target){
+  target = constrain(target, VOL_MIN, VOL_MAX);
 
   if(reportResult("volume", spotifySetVolume(target))){
     modifyState([target](PlayerState &s){
@@ -250,11 +261,15 @@ static void executeSpotifyCommand(const CommandData &cmd){
       break;
 
     case CMD_VOL_UP:
-      setVolume(VOL_STEP);
+      setVolume(readState().volume + VOL_STEP);
       break;
 
     case CMD_VOL_DOWN:
-      setVolume(-VOL_STEP);
+      setVolume(readState().volume - VOL_STEP);
+      break;
+
+    case CMD_VOL_SET:
+      setVolume(cmd.value);
       break;
   }
 }
@@ -346,16 +361,6 @@ static void syncNowPlaying(){
   updateAlbumArt(pb.artUrl);
 }
 
-static void updateWifiState(){
-  static bool lastConnected = false;
-  bool connected = spotifyWifiConnected();
-  if(connected == lastConnected){
-    return;
-  }
-  lastConnected = connected;
-  Serial.println(connected ? "[WiFi] Connected" : "[WiFi] Disconnected");
-}
-
 // =====================================================================
 
 void CommandExecutorTask(void * pvParameters){
@@ -390,9 +395,8 @@ void CommandExecutorTask(void * pvParameters){
       }
     }
     else{
-      // Timeout: waktunya cek WiFi + sync now playing
-      updateWifiState();
-      if(spotifyWifiConnected()){
+      // Timeout: waktunya sync now playing (status WiFi di globalPlayerState diurus MqttTask)
+      if(wifiIsConnected()){
         syncNowPlaying();
         nextSyncTick = xTaskGetTickCount() + pdMS_TO_TICKS(SPOTIFY_POLL_MS);
       }

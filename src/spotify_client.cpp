@@ -1,16 +1,12 @@
 #include "spotify_client.h"
 #include "spotify_ca.h"
+#include "wifi_manager.h"
+#include "app_secrets.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
-
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#error "include/secrets.h tidak ditemukan. Salin include/secrets_example.h menjadi include/secrets.h lalu isi kredensialnya (lihat docs/fase5_spotify.md)."
-#endif
-
+#include <Preferences.h>
 static const char* API_BASE = "https://api.spotify.com/v1";
 static const char* TOKEN_URL = "https://accounts.spotify.com/api/token";
 
@@ -19,6 +15,11 @@ static bool configured = false;
 static String accessToken;
 static String refreshToken;
 static uint32_t tokenExpiresAtMs = 0;
+static volatile uint32_t tokenRefreshCount = 0;  // Fase 7: bukti auto-refresh saat uji > 1 jam
+
+// Fase 7: refresh token baru dari Spotify disimpan di NVS supaya tetap dipakai setelah restart.
+// Kunci "src" menyimpan token dari secrets.h saat itu: kalau secrets.h diganti, token NVS diabaikan.
+static const char* NVS_NAMESPACE = "spotify";
 
 // ---------- helper ----------
 
@@ -57,50 +58,67 @@ static void logErrorBody(int code, const String &body){
   Serial.printf("  [Spotify] HTTP %d: %s\n", code, body.substring(0, 200).c_str());
 }
 
-// ---------- init & WiFi ----------
+// ---------- refresh token di NVS (Fase 7) ----------
+
+static void loadSavedRefreshToken(){
+  Preferences prefs;
+  if(!prefs.begin(NVS_NAMESPACE, true)){
+    return;  // namespace belum pernah dibuat -> pakai token dari secrets.h
+  }
+  String savedFor = prefs.getString("src", "");
+  String saved = prefs.getString("rt", "");
+  prefs.end();
+
+  if(saved.length() > 0 && savedFor == SPOTIFY_REFRESH_TOKEN){
+    refreshToken = saved;
+    Serial.println("[Spotify] Using refresh token saved in NVS");
+  }
+}
+
+static void saveRefreshToken(const String &token){
+  Preferences prefs;
+  if(!prefs.begin(NVS_NAMESPACE, false)){
+    Serial.println("[Spotify] [WARN] Cannot open NVS, new refresh token kept in RAM only");
+    return;
+  }
+  prefs.putString("src", SPOTIFY_REFRESH_TOKEN);
+  prefs.putString("rt", token);
+  prefs.end();
+  Serial.println("[Spotify] New refresh token saved to NVS");
+}
+
+static void clearSavedRefreshToken(){
+  Preferences prefs;
+  if(prefs.begin(NVS_NAMESPACE, false)){
+    prefs.clear();
+    prefs.end();
+  }
+}
+
+uint32_t spotifyGetTokenRefreshCount(){
+  return tokenRefreshCount;
+}
+
+// ---------- init ----------
+// Koneksi WiFi sekarang diurus wifi_manager (Fase 6); initWiFi() harus dipanggil lebih dulu.
 
 void initSpotifyClient(){
-  configured = !isBlank(WIFI_SSID) && !isBlank(SPOTIFY_CLIENT_ID) &&
+  configured = wifiIsConfigured() && !isBlank(SPOTIFY_CLIENT_ID) &&
                !isBlank(SPOTIFY_CLIENT_SECRET) && !isBlank(SPOTIFY_REFRESH_TOKEN);
 
   if(!configured){
-    Serial.println("[Spotify] secrets.h belum diisi -> MODE OFFLINE (executor dummy Fase 0-4)");
+    Serial.println("[Spotify] Kredensial Spotify belum diisi -> MODE OFFLINE (executor dummy Fase 0-4)");
     return;
   }
 
   refreshToken = SPOTIFY_REFRESH_TOKEN;
+  loadSavedRefreshToken();
   tlsClient.setCACert(SPOTIFY_ROOT_CA);
   tlsClient.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.printf("[WiFi] Connecting to \"%s\" (non-blocking)...\n", WIFI_SSID);
 }
 
 bool spotifyIsConfigured(){
   return configured;
-}
-
-bool spotifyWifiConnected(){
-  return configured && WiFi.status() == WL_CONNECTED;
-}
-
-void networkPrepareForSleep(){
-  if(!configured){
-    return;
-  }
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
-}
-
-void networkResumeAfterSleep(){
-  if(!configured){
-    return;
-  }
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.println("[WiFi] Reconnecting after sleep...");
 }
 
 // ---------- OAuth2: refresh token -> access token ----------
@@ -128,7 +146,14 @@ static SpotifyStatus refreshAccessToken(){
       return SPOTIFY_HTTP_ERROR;
     }
     logErrorBody(code, resp);
-    return (code == 400 || code == 401) ? SPOTIFY_AUTH_FAILED : SPOTIFY_HTTP_ERROR;
+    bool authFailed = (code == 400 || code == 401);
+    // Fase 7: token dari NVS ditolak (mis. dicabut) -> kembali ke token secrets.h untuk request berikutnya
+    if(authFailed && refreshToken != SPOTIFY_REFRESH_TOKEN){
+      Serial.println("  [Spotify] Saved refresh token rejected, falling back to secrets.h token");
+      refreshToken = SPOTIFY_REFRESH_TOKEN;
+      clearSavedRefreshToken();
+    }
+    return authFailed ? SPOTIFY_AUTH_FAILED : SPOTIFY_HTTP_ERROR;
   }
 
   JsonDocument doc;
@@ -146,11 +171,14 @@ static SpotifyStatus refreshAccessToken(){
   }
   tokenExpiresAtMs = millis() + expiresIn * 1000UL;
 
-  // Spotify kadang mengirim refresh token baru; pakai yang baru selama perangkat menyala
+  // Spotify kadang mengirim refresh token baru. Fase 7: simpan juga ke NVS supaya
+  // tetap dipakai setelah restart (token lama bisa saja sudah tidak berlaku).
   const char* newRefresh = doc["refresh_token"] | "";
-  if(!isBlank(newRefresh)){
+  if(!isBlank(newRefresh) && refreshToken != newRefresh){
     refreshToken = newRefresh;
+    saveRefreshToken(refreshToken);
   }
+  tokenRefreshCount++;
 
   Serial.printf("  [Spotify] Access token refreshed (valid %lu s)\n", (unsigned long)expiresIn);
   return SPOTIFY_OK;
@@ -165,7 +193,7 @@ static SpotifyStatus apiRequest(const char* method, const String &path, const St
   if(!configured){
     return SPOTIFY_NOT_CONFIGURED;
   }
-  if(WiFi.status() != WL_CONNECTED){
+  if(!wifiIsConnected()){
     return SPOTIFY_NO_WIFI;
   }
 
