@@ -47,7 +47,7 @@ void setup(){
   xTaskCreatePinnedToCore(ButtonModeTask, "BUTTON", STACK_WORDS, NULL, PRIO_BUTTON, &xButtonTaskHandle, 1);
   xTaskCreatePinnedToCore(PowerTask, "POWER", STACK_WORDS, NULL, PRIO_POWER, &xPowerTaskHandle, 1);
   xTaskCreatePinnedToCore(InputSerialTask, "SERIAL", STACK_WORDS, NULL, PRIO_SERIAL, &xSerialTaskHandle, 0);
-  xTaskCreatePinnedToCore(DisplayTask, "DISPLAY", STACK_WORDS, NULL, PRIO_DISPLAY, &xDisplayTaskHandle, 0);
+  xTaskCreatePinnedToCore(DisplayTask, "DISPLAY", DISPLAY_STACK_BYTES, NULL, PRIO_DISPLAY, &xDisplayTaskHandle, 0);
 
   Serial.println("[Init] All tasks have been successfully created.\n");
 }

@@ -2,6 +2,7 @@
 #include "shared_resources.h"
 #include "spotify_client.h"
 #include "buzzer_feedback.h"
+#include "display_ui.h"
 #include "app_types.h"
 #include "config.h"
 #include <string.h>
@@ -31,12 +32,19 @@ static PlayerState readState(){
 // MODE OFFLINE (Fase 0-4): executor dummy, dipakai kalau secrets.h kosong
 // =====================================================================
 
+static void setPlaybackPosition(uint32_t positionMs){
+  globalPlayerState.positionMs = positionMs;
+  globalPlayerState.positionStampMs = millis();
+}
+
 static bool loadNextSongFromQueue(){
   SongRequest nextSong;
   if(xQueueReceive(song_queue, &nextSong, 0) == pdPASS){
     snprintf(globalPlayerState.currentTitle, TITLE_MAX_LEN, "%s", nextSong.title);
     snprintf(globalPlayerState.currentArtist, ARTIST_MAX_LEN, "%s", nextSong.artist);
     globalPlayerState.isPlaying = true;
+    globalPlayerState.durationMs = SONG_DUMMY_DURATION_MS;
+    setPlaybackPosition(0);
     globalPlayerState.queuedCount = (uint8_t)uxQueueMessagesWaiting(song_queue);
     return true;
   }
@@ -52,17 +60,18 @@ static void executeLocalCommand(const CommandData &cmd){
     case CMD_PLAY:
       if(strcmp(globalPlayerState.currentTitle, NO_SONG_TITLE) == 0){
         if(loadNextSongFromQueue()){
-          Serial.printf("  -> Playing from the queue: %s - %s (remainder: %u)\n",
+          Serial.printf("  -> Play from queue: %s - %s (remainder: %u)\n",
             globalPlayerState.currentTitle,
             globalPlayerState.currentArtist,
             globalPlayerState.queuedCount);
         }
         else{
           globalPlayerState.isPlaying = true;
-          Serial.println("  -> Status: PLAYING (dummy, no songs in queue yet)");
+          Serial.println("  -> Status: PLAYING (dummy, no songs in the queue yet)");
         }
       }
       else{
+        setPlaybackPosition(getPlaybackPositionMs(globalPlayerState));
         globalPlayerState.isPlaying = true;
         Serial.printf("  -> Resume: %s - %s\n",
           globalPlayerState.currentTitle,
@@ -71,6 +80,7 @@ static void executeLocalCommand(const CommandData &cmd){
       break;
 
     case CMD_PAUSE:
+      setPlaybackPosition(getPlaybackPositionMs(globalPlayerState));
       globalPlayerState.isPlaying = false;
       Serial.println("  -> Status: PAUSED");
       break;
@@ -83,11 +93,12 @@ static void executeLocalCommand(const CommandData &cmd){
           globalPlayerState.queuedCount);
       }
       else{
-        Serial.println("  -> Song queue is empty, skip to next track Spotify (dummy)");
+        Serial.println("  -> empty song queue, skip to the next Spotify track (dummy)");
       }
       break;
 
     case CMD_PREV:
+      setPlaybackPosition(0);
       Serial.printf("  -> Rewind / Previous track: %s\n", globalPlayerState.currentTitle);
       break;
 
@@ -169,6 +180,9 @@ static void playFromSongQueue(){
     snprintf(st.currentTitle, TITLE_MAX_LEN, "%s", track.title);
     snprintf(st.currentArtist, ARTIST_MAX_LEN, "%s", track.artist);
     st.isPlaying = true;
+    st.durationMs = 0;  // durasi asli diisi saat sync berikutnya
+    st.positionMs = 0;
+    st.positionStampMs = millis();
     st.queuedCount = remaining;
     return true;
   });
@@ -192,6 +206,8 @@ static void setVolume(int delta){
 static void setPlaying(bool playing){
   modifyState([playing](PlayerState &st){
     bool changed = (st.isPlaying != playing);
+    st.positionMs = getPlaybackPositionMs(st);  // bekukan/lanjutkan progress dari posisi sekarang
+    st.positionStampMs = millis();
     st.isPlaying = playing;
     return changed;
   });
@@ -243,6 +259,37 @@ static void executeSpotifyCommand(const CommandData &cmd){
   }
 }
 
+// Samakan cover di layar dengan lagu aktif. Download hanya saat URL berubah.
+static void updateAlbumArt(const char* url){
+  static char currentUrl[ART_URL_MAX_LEN] = "";
+  static uint8_t triesLeft = 0;
+
+  if(strcmp(url, currentUrl) != 0){
+    snprintf(currentUrl, sizeof(currentUrl), "%s", url);
+    triesLeft = (url[0] != '\0') ? ALBUM_ART_MAX_TRIES : 0;
+    displaySetAlbumArt(nullptr, 0);  // cover lama dibuang dulu, sekalian melegakan heap untuk TLS
+  }
+  if(triesLeft == 0){
+    return;  // sudah tampil, tidak ada cover, atau sudah menyerah
+  }
+  triesLeft--;
+
+  uint8_t* buf = (uint8_t*)malloc(ALBUM_ART_MAX_BYTES);
+  if(buf == nullptr){
+    Serial.println("[Spotify] Not enough heap for album art");
+    return;
+  }
+  int len = spotifyDownloadImage(url, buf, ALBUM_ART_MAX_BYTES);
+  if(len <= 0){
+    free(buf);
+    return;  // dicoba lagi saat sync berikutnya selama triesLeft > 0
+  }
+  uint8_t* shrunk = (uint8_t*)realloc(buf, len);  // kembalikan sisa heap
+  displaySetAlbumArt(shrunk ? shrunk : buf, len);
+  triesLeft = 0;
+  Serial.printf("[Spotify] Album art loaded (%d bytes)\n", len);
+}
+
 // Tarik status "now playing" dari Spotify ke globalPlayerState
 static void syncNowPlaying(){
   static SpotifyStatus lastStatus = SPOTIFY_OK;
@@ -276,8 +323,13 @@ static void syncNowPlaying(){
       changed = true;
       trackChanged = true;
     }
-    if(st.isPlaying != pb.isPlaying){
+    // Posisi dihitung sebelum isPlaying diubah; selisih kecil diabaikan supaya waktu tidak meloncat
+    int32_t drift = (int32_t)(pb.positionMs - getPlaybackPositionMs(st));
+    if(changed || st.isPlaying != pb.isPlaying || st.durationMs != pb.durationMs || abs(drift) > POSITION_DRIFT_MS){
       st.isPlaying = pb.isPlaying;
+      st.durationMs = pb.durationMs;
+      st.positionMs = pb.positionMs;
+      st.positionStampMs = millis();
       changed = true;
     }
     if(pb.volume >= 0 && st.volume != pb.volume){
@@ -290,6 +342,8 @@ static void syncNowPlaying(){
   if(trackChanged){
     Serial.printf("[Spotify] Now playing: %s - %s\n", title, artist);
   }
+
+  updateAlbumArt(pb.artUrl);
 }
 
 static void updateWifiState(){
@@ -300,10 +354,6 @@ static void updateWifiState(){
   }
   lastConnected = connected;
   Serial.println(connected ? "[WiFi] Connected" : "[WiFi] Disconnected");
-  modifyState([connected](PlayerState &st){
-    st.wifiConnected = connected;
-    return true;
-  });
 }
 
 // =====================================================================
