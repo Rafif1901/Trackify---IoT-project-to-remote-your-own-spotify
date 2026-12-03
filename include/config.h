@@ -61,8 +61,6 @@
 //Stack task (byte)
 #define EXECUTOR_STACK_BYTES 8192       //HTTPS/TLS butuh stack lebih besar dari task lain
 #define DISPLAY_STACK_BYTES 6144        //decode JPEG cover
-#define SPOTIFY_TOKEN_MARGIN_S 60       // refresh access token 60 detik sebelum kedaluwarsa
-#define EXECUTOR_STACK_BYTES 8192       // HTTPS/TLS butuh stack lebih besar dari task lain
 
 // MQTT (Fase 6) -- broker & device id ada di secrets.h (lihat app_secrets.h untuk default-nya)
 #define MQTT_TOPIC_ROOT "trackify"      // topik: trackify/<deviceId>/{cmd,state,status,event}

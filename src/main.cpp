@@ -72,7 +72,7 @@ void setup(){
   systemMonitorRegisterTask(xButtonTaskHandle, "BUTTON", STACK_WORDS);
   systemMonitorRegisterTask(xPowerTaskHandle, "POWER", STACK_WORDS);
   systemMonitorRegisterTask(xSerialTaskHandle, "SERIAL", STACK_WORDS);
-  systemMonitorRegisterTask(xDisplayTaskHandle, "DISPLAY", STACK_WORDS);
+  systemMonitorRegisterTask(xDisplayTaskHandle, "DISPLAY", DISPLAY_STACK_BYTES);
   systemMonitorRegisterTask(xMqttTaskHandle, "MQTT", MQTT_STACK_BYTES);  // diabaikan kalau NULL
   systemMonitorRegisterTask(xHealthTaskHandle, "HEALTH", HEALTH_STACK_BYTES);
 
