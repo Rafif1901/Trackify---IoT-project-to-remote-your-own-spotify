@@ -15,7 +15,7 @@ static void modeTimerCallback(TimerHandle_t xTimer){
     else{
       globalPlayerState.activeMode = MODE_PLAYBACK;
     }
-    globalPlayerState.stateDirty = true;
+    markStateDirty(globalPlayerState);
     const char* modeStr = getModeName(globalPlayerState.activeMode);
     xSemaphoreGive(mutexState);
 
@@ -34,6 +34,7 @@ static void sendButtonCommand(uint8_t btnIndex){
   }
 
   CommandData cmd;
+  cmd.value = 0;
   snprintf(cmd.source, sizeof(cmd.source), "Button");
 
   if(currentMode == MODE_PLAYBACK){

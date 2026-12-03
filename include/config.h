@@ -61,3 +61,29 @@
 //Stack task (byte)
 #define EXECUTOR_STACK_BYTES 8192       //HTTPS/TLS butuh stack lebih besar dari task lain
 #define DISPLAY_STACK_BYTES 6144        //decode JPEG cover
+#define SPOTIFY_TOKEN_MARGIN_S 60       // refresh access token 60 detik sebelum kedaluwarsa
+#define EXECUTOR_STACK_BYTES 8192       // HTTPS/TLS butuh stack lebih besar dari task lain
+
+// MQTT (Fase 6) -- broker & device id ada di secrets.h (lihat app_secrets.h untuk default-nya)
+#define MQTT_TOPIC_ROOT "trackify"      // topik: trackify/<deviceId>/{cmd,state,status,event}
+#define MQTT_TOPIC_MAX_LEN 64
+#define MQTT_BUFFER_BYTES 512           // ukuran paket maks PubSubClient (state JSON ~250 byte)
+#define MQTT_KEEPALIVE_S 30             // broker kirim LWT "offline" ~45 dtk setelah ESP32 hilang
+#define MQTT_SOCKET_TIMEOUT_S 5         // batas blocking saat connect ke broker
+#define MQTT_RECONNECT_MS 5000          // jeda antar percobaan connect ulang
+#define MQTT_STATE_MIN_INTERVAL_MS 200  // batasi publish state saat perubahan beruntun
+#define MQTT_TASK_PERIOD_MS 50
+#define MQTT_EVENT_QUEUE_CAP 8
+#define MQTT_EVENT_MAX_LEN 96
+#define MQTT_STACK_BYTES 6144           // ArduinoJson + PubSubClient
+
+// Stabilisasi & monitoring (Fase 7)
+#define HEALTH_REPORT_MS 60000          // laporan kesehatan (Serial + MQTT) tiap 1 menit
+#define HEALTH_FIRST_REPORT_MS 10000    // laporan pertama 10 dtk setelah boot
+#define HEALTH_STACK_WARN_BYTES 512     // peringatan kalau sisa stack task < ini
+#define HEALTH_HEAP_WARN_BYTES 20000    // peringatan kalau heap bebas < ini (TLS butuh ~40 KB)
+#define HEALTH_MAX_TASKS 8
+#define HEALTH_JSON_MAX 384
+#define HEALTH_STACK_BYTES 3072
+#define WIFI_RECOVER_MS 20000           // putus selama ini -> WiFi.begin() ulang (auto-reconnect kadang macet)
+#define SLEEP_MQTT_ACK_TIMEOUT_MS 1500  // batas tunggu MqttTask publish "sleep" sebelum WiFi dimatikan
